@@ -1,4 +1,6 @@
 #include <jni.h>
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
 #include <GLES3/gl3.h>
 #include <android/log.h>
 #include <algorithm>
@@ -8,13 +10,20 @@
 #include <mutex>
 #include <cstddef>
 #include <vector>
+#include <cstdint>
+#include "third_party/cgltf.h"
+#define STB_IMAGE_IMPLEMENTATION
+#include "third_party/stb_image.h"
 
 namespace {
-struct Vertex { float p[3], n[3], c[3]; };
+struct Vertex { float p[3], n[3], c[3], uv[2]; };
 GLuint program = 0, worldVao = 0, worldVbo = 0, playerVao = 0, playerVbo = 0;
-GLint uMvp = -1, uLight = -1;
+GLuint daggerVao = 0, daggerVbo = 0, daggerTexture = 0;
+GLsizei daggerVertexCount = 0;
+GLint uMvp = -1, uLight = -1, uUseTexture = -1, uAlbedo = -1;
 std::vector<Vertex> worldMesh;
 std::vector<Vertex> playerMesh;
+std::vector<Vertex> daggerMesh;
 int viewportWidth = 1, viewportHeight = 1;
 float aspectRatio = 1.0f;
 
@@ -37,25 +46,32 @@ const char* vertexShaderSource = R"(#version 300 es
 layout(location=0) in vec3 aPosition;
 layout(location=1) in vec3 aNormal;
 layout(location=2) in vec3 aColor;
+layout(location=3) in vec2 aUv;
 uniform mat4 uMvp;
 uniform vec3 uLight;
 out vec3 vColor;
+out vec2 vUv;
 out float vLight;
 void main() {
     gl_Position = uMvp * vec4(aPosition, 1.0);
     vec3 normal = normalize(aNormal);
     vLight = 0.40 + 0.60 * max(dot(normal, normalize(uLight)), 0.0);
     vColor = aColor;
+    vUv = aUv;
 })";
 
 const char* fragmentShaderSource = R"(#version 300 es
 precision highp float;
 in vec3 vColor;
+in vec2 vUv;
 in float vLight;
+uniform sampler2D uAlbedo;
+uniform int uUseTexture;
 out vec4 fragColor;
 void main() {
-    vec3 color = vColor * vLight;
-    fragColor = vec4(color, 1.0);
+    vec4 baseColor = vec4(vColor, 1.0);
+    if (uUseTexture == 1) baseColor *= texture(uAlbedo, vUv);
+    fragColor = vec4(baseColor.rgb * vLight, baseColor.a);
 })";
 
 GLuint compileShader(GLenum type, const char* source) {
@@ -91,6 +107,7 @@ void addTriangle(std::vector<Vertex>& target, const float* a, const float* b,
             v.c[k] = color[k];
         }
         v.n[0] = nx; v.n[1] = ny; v.n[2] = nz;
+        v.uv[0] = 0.0f; v.uv[1] = 0.0f;
         target.push_back(v);
     }
 }
@@ -405,7 +422,167 @@ void configureVertexArray(GLuint& vao, GLuint& vbo, const std::vector<Vertex>& d
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, n)));
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, c)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, uv)));
     glBindVertexArray(0);
+}
+
+
+bool loadDaggerAsset(AAssetManager* manager) {
+    if (!manager) return false;
+    AAsset* asset = AAssetManager_open(manager, "models/elven-dagger.glb", AASSET_MODE_BUFFER);
+    if (!asset) {
+        __android_log_print(ANDROID_LOG_WARN, "LokiEngine", "models/elven-dagger.glb not found");
+        return false;
+    }
+    const off_t length = AAsset_getLength(asset);
+    if (length <= 0 || length > 32 * 1024 * 1024) {
+        AAsset_close(asset);
+        return false;
+    }
+    std::vector<unsigned char> bytes(static_cast<size_t>(length));
+    const int readBytes = AAsset_read(asset, bytes.data(), bytes.size());
+    AAsset_close(asset);
+    if (readBytes != length) return false;
+
+    cgltf_options options{};
+    cgltf_data* data = nullptr;
+    cgltf_result result = cgltf_parse(&options, bytes.data(), bytes.size(), &data);
+    if (result != cgltf_result_success || !data) {
+        __android_log_print(ANDROID_LOG_ERROR, "LokiEngine", "cgltf_parse failed: %d", static_cast<int>(result));
+        if (data) cgltf_free(data);
+        return false;
+    }
+    result = cgltf_load_buffers(&options, data, nullptr);
+    if (result != cgltf_result_success) {
+        __android_log_print(ANDROID_LOG_ERROR, "LokiEngine", "cgltf_load_buffers failed: %d", static_cast<int>(result));
+        cgltf_free(data);
+        return false;
+    }
+
+    daggerMesh.clear();
+    bool textureLoaded = false;
+    for (cgltf_size nodeIndex = 0; nodeIndex < data->nodes_count; ++nodeIndex) {
+        const cgltf_node* node = &data->nodes[nodeIndex];
+        if (!node->mesh) continue;
+        cgltf_float nodeMatrix[16];
+        cgltf_node_transform_world(node, nodeMatrix);
+
+        for (cgltf_size primitiveIndex = 0; primitiveIndex < node->mesh->primitives_count; ++primitiveIndex) {
+            const cgltf_primitive* primitive = &node->mesh->primitives[primitiveIndex];
+            if (primitive->type != cgltf_primitive_type_triangles) continue;
+            const cgltf_accessor* pos = nullptr;
+            const cgltf_accessor* normal = nullptr;
+            const cgltf_accessor* uv = nullptr;
+            for (cgltf_size attributeIndex = 0; attributeIndex < primitive->attributes_count; ++attributeIndex) {
+                const cgltf_attribute* attribute = &primitive->attributes[attributeIndex];
+                if (attribute->type == cgltf_attribute_type_position && attribute->index == 0) pos = attribute->data;
+                else if (attribute->type == cgltf_attribute_type_normal && attribute->index == 0) normal = attribute->data;
+                else if (attribute->type == cgltf_attribute_type_texcoord && attribute->index == 0) uv = attribute->data;
+            }
+            if (!pos || !normal) continue;
+
+            const cgltf_size vertexCount = pos->count;
+            std::vector<float> positions(vertexCount * 3);
+            std::vector<float> normals(vertexCount * 3);
+            std::vector<float> texcoords(vertexCount * 2, 0.0f);
+            if (cgltf_accessor_unpack_floats(pos, positions.data(), positions.size()) != positions.size() ||
+                cgltf_accessor_unpack_floats(normal, normals.data(), normals.size()) != normals.size()) continue;
+            if (uv) cgltf_accessor_unpack_floats(uv, texcoords.data(), texcoords.size());
+
+            std::vector<uint32_t> indices;
+            if (primitive->indices) {
+                indices.resize(primitive->indices->count);
+                if (cgltf_accessor_unpack_indices(primitive->indices, indices.data(),
+                        sizeof(uint32_t), indices.size()) != indices.size()) continue;
+            } else {
+                indices.resize(vertexCount);
+                for (cgltf_size i = 0; i < vertexCount; ++i) indices[i] = static_cast<uint32_t>(i);
+            }
+
+            float tint[4] = {0.78f, 0.72f, 0.55f, 1.0f};
+            if (primitive->material && primitive->material->has_pbr_metallic_roughness) {
+                for (int k = 0; k < 4; ++k)
+                    tint[k] = primitive->material->pbr_metallic_roughness.base_color_factor[k];
+            }
+
+            for (cgltf_size triangle = 0; triangle + 2 < indices.size(); triangle += 3) {
+                for (int corner = 0; corner < 3; ++corner) {
+                    const uint32_t index = indices[triangle + corner];
+                    if (index >= vertexCount) continue;
+                    const float x = positions[index * 3 + 0];
+                    const float y = positions[index * 3 + 1];
+                    const float z = positions[index * 3 + 2];
+                    const float wx = nodeMatrix[0]*x + nodeMatrix[4]*y + nodeMatrix[8]*z + nodeMatrix[12];
+                    const float wy = nodeMatrix[1]*x + nodeMatrix[5]*y + nodeMatrix[9]*z + nodeMatrix[13];
+                    const float wz = nodeMatrix[2]*x + nodeMatrix[6]*y + nodeMatrix[10]*z + nodeMatrix[14];
+                    const float nx = normals[index * 3 + 0];
+                    const float ny = normals[index * 3 + 1];
+                    const float nz = normals[index * 3 + 2];
+                    float outNx = nodeMatrix[0]*nx + nodeMatrix[4]*ny + nodeMatrix[8]*nz;
+                    float outNy = -(nodeMatrix[2]*nx + nodeMatrix[6]*ny + nodeMatrix[10]*nz);
+                    float outNz = nodeMatrix[1]*nx + nodeMatrix[5]*ny + nodeMatrix[9]*nz;
+                    const float nl = std::sqrt(outNx*outNx + outNy*outNy + outNz*outNz);
+                    if (nl > 1.0e-6f) { outNx /= nl; outNy /= nl; outNz /= nl; }
+
+                    Vertex v{};
+                    v.p[0] = wx;
+                    v.p[1] = 1.48f - wz;
+                    v.p[2] = -4.8f + wy;
+                    v.n[0] = outNx; v.n[1] = outNy; v.n[2] = outNz;
+                    v.c[0] = tint[0]; v.c[1] = tint[1]; v.c[2] = tint[2];
+                    v.uv[0] = texcoords[index * 2 + 0];
+                    v.uv[1] = texcoords[index * 2 + 1];
+                    daggerMesh.push_back(v);
+                }
+            }
+
+            if (!textureLoaded && primitive->material &&
+                primitive->material->pbr_metallic_roughness.base_color_texture.texture) {
+                cgltf_image* image = primitive->material->pbr_metallic_roughness.base_color_texture.texture->image;
+                if (image && image->buffer_view && image->buffer_view->buffer &&
+                    image->buffer_view->buffer->data) {
+                    const cgltf_buffer_view* view = image->buffer_view;
+                    const unsigned char* imageBytes = view->data
+                        ? static_cast<const unsigned char*>(view->data)
+                        : static_cast<const unsigned char*>(view->buffer->data) + view->offset;
+                    int width = 0, height = 0, channels = 0;
+                    stbi_set_flip_vertically_on_load(1);
+                    stbi_uc* pixels = stbi_load_from_memory(imageBytes, static_cast<int>(view->size),
+                                                            &width, &height, &channels, 4);
+                    if (pixels && width > 0 && height > 0) {
+                        glGenTextures(1, &daggerTexture);
+                        glBindTexture(GL_TEXTURE_2D, daggerTexture);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+                        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
+                                     GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+                        glGenerateMipmap(GL_TEXTURE_2D);
+                        glBindTexture(GL_TEXTURE_2D, 0);
+                        stbi_image_free(pixels);
+                        textureLoaded = true;
+                    } else {
+                        __android_log_print(ANDROID_LOG_WARN, "LokiEngine", "Dagger texture decode failed: %s",
+                                            stbi_failure_reason());
+                    }
+                }
+            }
+        }
+    }
+
+    cgltf_free(data);
+    if (daggerMesh.empty()) {
+        __android_log_print(ANDROID_LOG_ERROR, "LokiEngine", "No dagger triangle geometry found in GLB");
+        return false;
+    }
+    configureVertexArray(daggerVao, daggerVbo, daggerMesh, GL_STATIC_DRAW);
+    daggerVertexCount = static_cast<GLsizei>(daggerMesh.size());
+    __android_log_print(ANDROID_LOG_INFO, "LokiEngine", "Dagger loaded: %d vertices; texture=%s",
+                        daggerVertexCount, textureLoaded ? "yes" : "no");
+    return true;
 }
 
 void initializeRenderer() {
@@ -430,6 +607,8 @@ void initializeRenderer() {
     }
     uMvp = glGetUniformLocation(program, "uMvp");
     uLight = glGetUniformLocation(program, "uLight");
+    uUseTexture = glGetUniformLocation(program, "uUseTexture");
+    uAlbedo = glGetUniformLocation(program, "uAlbedo");
     buildWorld();
     playerMesh.clear();
     configureVertexArray(worldVao, worldVbo, worldMesh, GL_STATIC_DRAW);
@@ -478,18 +657,29 @@ void renderFrame(float time) {
     glUseProgram(program);
     glUniformMatrix4fv(uMvp, 1, GL_FALSE, viewProjection);
     glUniform3f(uLight, -0.35f, 0.85f, 0.42f);
+    glUniform1i(uAlbedo, 0);
+    glUniform1i(uUseTexture, 0);
     glBindVertexArray(worldVao);
     glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(worldMesh.size()));
     glBindVertexArray(playerVao);
     glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(playerMesh.size()));
+    if (daggerVertexCount > 0) {
+        glUniform1i(uUseTexture, daggerTexture != 0 ? 1 : 0);
+        if (daggerTexture != 0) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, daggerTexture); }
+        glBindVertexArray(daggerVao);
+        glDrawArrays(GL_TRIANGLES, 0, daggerVertexCount);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glUniform1i(uUseTexture, 0);
+    }
     glBindVertexArray(0);
 }
 
 } // namespace
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_nexus_loki_GameActivity_nativeInit(JNIEnv*, jclass) {
+Java_com_nexus_loki_GameActivity_nativeInit(JNIEnv* env, jclass, jobject javaAssetManager) {
     initializeRenderer();
+    loadDaggerAsset(AAssetManager_fromJava(env, javaAssetManager));
 }
 
 extern "C" JNIEXPORT void JNICALL
