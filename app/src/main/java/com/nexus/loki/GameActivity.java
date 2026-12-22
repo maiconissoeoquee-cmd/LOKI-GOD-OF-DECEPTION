@@ -29,6 +29,7 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
     private static final int ACT_RUN = 3;
     private static final int ACT_CROUCH = 4;
     private static final int ACT_CLIMB = 5;
+    private static final int ACT_EQUIP_DAGGER = 6;
 
     private final long startNanos = System.nanoTime();
     private GameView gameView;
@@ -36,6 +37,7 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
     private View menu;
     private View inventory;
     private boolean inventoryOpen;
+    private boolean daggerEquipped;
 
     private static native void nativeInit(android.content.res.AssetManager assetManager);
     private static native void nativeResize(int w, int h);
@@ -170,11 +172,26 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
         panel.addView(heading);
 
         TextView items = new TextView(this);
-        items.setText("ARMAS\n\n• Adaga élfica — GLB incluído no projeto; renderização/equipamento em andamento\n• Espadas — pacote de 50 modelos recebido\n\nEQUIPAMENTO\n• Armadura de Loki — modelo correto ainda não recebido");
+        items.setText("ARMAS\n\n• Adaga élfica — modelo 3D com textura carregado no cenário\n• Espadas — 50 modelos recebidos; importação pendente\n\nEQUIPAMENTO\n• Armadura de Loki — modelo correto ainda não recebido");
         items.setTextColor(Color.rgb(220, 222, 226));
         items.setTextSize(14);
         items.setPadding(0, dp(18), 0, dp(18));
         panel.addView(items);
+
+        Button equipDagger = new Button(this);
+        equipDagger.setText(daggerEquipped ? "DESEQUIPAR ADAGA" : "EQUIPAR ADAGA");
+        equipDagger.setAllCaps(false);
+        equipDagger.setOnClickListener(v -> {
+            daggerEquipped = !daggerEquipped;
+            nativeAction(ACT_EQUIP_DAGGER, 1);
+            equipDagger.setText(daggerEquipped ? "DESEQUIPAR ADAGA" : "EQUIPAR ADAGA");
+            toggleInventory(false);
+        });
+        LinearLayout.LayoutParams equipParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+        );
+        equipParams.bottomMargin = dp(8);
+        panel.addView(equipDagger, equipParams);
 
         Button close = new Button(this);
         close.setText("FECHAR");
