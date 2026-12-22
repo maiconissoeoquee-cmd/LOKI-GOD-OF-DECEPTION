@@ -2,8 +2,10 @@
 #include <GLES3/gl3.h>
 #include <android/log.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <initializer_list>
+#include <mutex>
 #include <cstddef>
 #include <vector>
 
@@ -19,6 +21,11 @@ float aspectRatio = 1.0f;
 float playerX = 0.0f, playerZ = 6.2f, playerY = 0.0f;
 float velocityX = 0.0f, velocityZ = 0.0f, velocityY = 0.0f;
 float moveX = 0.0f, moveY = 0.0f;
+std::atomic<float> requestedMoveX{0.0f}, requestedMoveY{0.0f};
+std::atomic<bool> requestedRunning{false}, requestedCrouching{false}, requestedClimbing{false};
+std::atomic<int> requestedAttacks{0}, requestedJumps{0};
+std::mutex lookInputMutex;
+float pendingLookX = 0.0f, pendingLookY = 0.0f;
 float cameraYaw = 0.0f, cameraPitch = 0.28f, playerYaw = 0.0f;
 float previousTime = -1.0f, elapsedTime = 0.0f;
 float attackTimer = 0.0f, lastAttackTime = -10.0f;
@@ -282,6 +289,29 @@ void updateGame(float dt) {
     elapsedTime += dt;
     attackTimer = std::max(0.0f, attackTimer - dt);
 
+    {
+        std::lock_guard<std::mutex> lock(lookInputMutex);
+        cameraYaw -= pendingLookX * 5.2f;
+        cameraPitch = std::max(-0.12f, std::min(0.72f, cameraPitch + pendingLookY * 2.8f));
+        pendingLookX = 0.0f;
+        pendingLookY = 0.0f;
+    }
+    moveX = requestedMoveX.load(std::memory_order_relaxed);
+    moveY = requestedMoveY.load(std::memory_order_relaxed);
+    running = requestedRunning.load(std::memory_order_relaxed);
+    crouching = requestedCrouching.load(std::memory_order_relaxed);
+    climbHeld = requestedClimbing.load(std::memory_order_relaxed);
+    const int attacks = requestedAttacks.exchange(0, std::memory_order_relaxed);
+    for (int i = 0; i < attacks; ++i) {
+        comboStage = (elapsedTime - lastAttackTime < 0.72f) ? (comboStage % 3) + 1 : 1;
+        lastAttackTime = elapsedTime;
+        attackTimer = 0.34f;
+    }
+    if (requestedJumps.exchange(0, std::memory_order_relaxed) > 0 && grounded && !climbing) {
+        velocityY = 5.3f;
+        grounded = false;
+    }
+
     const float inputLength = std::sqrt(moveX * moveX + moveY * moveY);
     const float normX = inputLength > 1.0f ? moveX / inputLength : moveX;
     const float normY = inputLength > 1.0f ? moveY / inputLength : moveY;
@@ -477,36 +507,26 @@ Java_com_nexus_loki_GameActivity_nativeRender(JNIEnv*, jclass, jfloat time) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nexus_loki_GameActivity_nativeTouch(JNIEnv*, jclass, jfloat dx, jfloat dy) {
-    cameraYaw -= dx * 5.2f;
-    cameraPitch = std::max(-0.12f, std::min(0.72f, cameraPitch + dy * 2.8f));
+    std::lock_guard<std::mutex> lock(lookInputMutex);
+    pendingLookX += static_cast<float>(dx);
+    pendingLookY += static_cast<float>(dy);
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nexus_loki_GameActivity_nativeMove(JNIEnv*, jclass, jfloat x, jfloat y) {
-    moveX = std::max(-1.0f, std::min(1.0f, static_cast<float>(x)));
-    moveY = std::max(-1.0f, std::min(1.0f, static_cast<float>(y)));
+    requestedMoveX.store(std::max(-1.0f, std::min(1.0f, static_cast<float>(x))), std::memory_order_relaxed);
+    requestedMoveY.store(std::max(-1.0f, std::min(1.0f, static_cast<float>(y))), std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nexus_loki_GameActivity_nativeAction(JNIEnv*, jclass, jint action, jint pressed) {
     const bool down = pressed != 0;
     switch (action) {
-        case 1: // attack combo
-            if (down) {
-                comboStage = (elapsedTime - lastAttackTime < 0.72f) ? (comboStage % 3) + 1 : 1;
-                lastAttackTime = elapsedTime;
-                attackTimer = 0.34f;
-            }
-            break;
-        case 2: // jump
-            if (down && grounded && !climbing) {
-                velocityY = 5.3f;
-                grounded = false;
-            }
-            break;
-        case 3: running = down; break;
-        case 4: crouching = down; break;
-        case 5: climbHeld = down; break;
+        case 1: if (down) requestedAttacks.fetch_add(1, std::memory_order_relaxed); break;
+        case 2: if (down) requestedJumps.fetch_add(1, std::memory_order_relaxed); break;
+        case 3: requestedRunning.store(down, std::memory_order_relaxed); break;
+        case 4: requestedCrouching.store(down, std::memory_order_relaxed); break;
+        case 5: requestedClimbing.store(down, std::memory_order_relaxed); break;
         default: break;
     }
 }
