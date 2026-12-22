@@ -3,6 +3,7 @@
 #include <android/log.h>
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <cstddef>
 #include <vector>
 
@@ -174,6 +175,8 @@ void buildWorld() {
     addBox(worldMesh, 0, 1.22f, -4.8f, 1.9f, 0.12f, 1.0f, gold);
 }
 
+float groundAt(float x, float z);
+
 void buildPlayer() {
     playerMesh.clear();
     const float armor[] = {0.12f, 0.19f, 0.16f};
@@ -184,7 +187,7 @@ void buildPlayer() {
 
     const float bob = grounded && !crouching && (std::fabs(moveX) + std::fabs(moveY) > 0.08f)
         ? 0.035f * std::sin(elapsedTime * (running ? 15.0f : 10.0f)) : 0.0f;
-    const float feet = playerY + groundAt(playerX, playerZ) + bob;
+    const float feet = playerY + bob;
     const float stance = crouching ? 0.72f : 1.0f;
     const float legSwing = climbing ? -0.18f : 0.48f * std::sin(elapsedTime * 10.5f) *
         std::min(1.0f, std::fabs(moveX) + std::fabs(moveY));
@@ -293,33 +296,32 @@ void updateGame(float dt) {
     velocityX += (desiredX - velocityX) * std::min(1.0f, acceleration * dt);
     velocityZ += (desiredZ - velocityZ) * std::min(1.0f, acceleration * dt);
 
-    climbing = climbHeld && nearClimbSurface() && playerY < 3.4f;
-    if (climbing) {
-        playerY = std::max(0.0f, std::min(3.4f, playerY + normY * 2.25f * dt));
-        velocityY = 0.0f;
-        grounded = false;
-    } else {
-        if (playerY > 0.0f || !grounded) {
-            velocityY -= 15.5f * dt;
-            playerY += velocityY * dt;
-        }
-        const float floorY = groundAt(playerX, playerZ);
-        if (playerY <= 0.0f) {
-            playerY = 0.0f;
-            velocityY = 0.0f;
-            grounded = true;
-        } else {
-            grounded = false;
-        }
-        if (grounded && floorY > 0.0f) playerY = floorY;
-    }
-
     const float nextX = playerX + velocityX * dt;
     if (!blocked(nextX, playerZ)) playerX = nextX;
     else velocityX = 0.0f;
     const float nextZ = playerZ + velocityZ * dt;
     if (!blocked(playerX, nextZ)) playerZ = nextZ;
     else velocityZ = 0.0f;
+
+    climbing = climbHeld && nearClimbSurface() && playerY < 3.4f;
+    if (climbing) {
+        playerY = std::max(0.0f, std::min(3.4f, playerY + normY * 2.25f * dt));
+        velocityY = 0.0f;
+        grounded = false;
+    } else {
+        const float floorY = groundAt(playerX, playerZ);
+        if (grounded && playerY < floorY) playerY = floorY;
+        if (!grounded || playerY > floorY + 0.01f) {
+            grounded = false;
+            velocityY -= 15.5f * dt;
+            playerY += velocityY * dt;
+        }
+        if (playerY <= floorY) {
+            playerY = floorY;
+            velocityY = 0.0f;
+            grounded = true;
+        }
+    }
 
     if (inputLength > 0.12f && !climbing) {
         playerYaw = std::atan2(desiredX, -desiredZ);
@@ -424,7 +426,7 @@ void renderFrame(float time) {
     glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(playerMesh.size() * sizeof(Vertex)),
                  playerMesh.data(), GL_DYNAMIC_DRAW);
 
-    const float playerHeight = playerY + groundAt(playerX, playerZ);
+    const float playerHeight = playerY;
     const float cameraDistance = 5.4f;
     const float horizontal = std::cos(cameraPitch);
     const float eye[] = {
