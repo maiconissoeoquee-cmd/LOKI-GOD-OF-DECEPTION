@@ -170,7 +170,7 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
         panel.addView(heading);
 
         TextView items = new TextView(this);
-        items.setText("ARMAS\n\n• Adaga élfica — aguardando integração do modelo\n• Espadas — pacote de 50 modelos recebido\n\nEQUIPAMENTO\n• Armadura de Loki — modelo correto ainda não recebido");
+        items.setText("ARMAS\n\n• Adaga élfica — GLB incluído no projeto; renderização/equipamento em andamento\n• Espadas — pacote de 50 modelos recebido\n\nEQUIPAMENTO\n• Armadura de Loki — modelo correto ainda não recebido");
         items.setTextColor(Color.rgb(220, 222, 226));
         items.setTextSize(14);
         items.setPadding(0, dp(18), 0, dp(18));
