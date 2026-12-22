@@ -37,7 +37,7 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
     private View inventory;
     private boolean inventoryOpen;
 
-    private static native void nativeInit();
+    private static native void nativeInit(android.content.res.AssetManager assetManager);
     private static native void nativeResize(int w, int h);
     private static native void nativeRender(float time);
     private static native void nativeTouch(float dx, float dy);
@@ -197,7 +197,7 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
         return (int)(value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
-    @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) { nativeInit(); }
+    @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) { nativeInit(getAssets()); }
     @Override public void onSurfaceChanged(GL10 gl, int w, int h) { nativeResize(w, h); }
     @Override public void onDrawFrame(GL10 gl) {
         nativeRender((System.nanoTime() - startNanos) / 1_000_000_000.0f);
