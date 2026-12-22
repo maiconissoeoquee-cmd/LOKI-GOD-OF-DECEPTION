@@ -30,6 +30,7 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
     private static final int ACT_CROUCH = 4;
     private static final int ACT_CLIMB = 5;
 
+    private final long startNanos = System.nanoTime();
     private GameView gameView;
     private ControlsView controls;
     private View menu;
@@ -157,6 +158,7 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setClickable(true);
         panel.setPadding(dp(22), dp(18), dp(22), dp(18));
         panel.setBackgroundColor(Color.rgb(20, 24, 27));
 
@@ -198,7 +200,7 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
     @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) { nativeInit(); }
     @Override public void onSurfaceChanged(GL10 gl, int w, int h) { nativeResize(w, h); }
     @Override public void onDrawFrame(GL10 gl) {
-        nativeRender(System.nanoTime() / 1_000_000_000.0f);
+        nativeRender((System.nanoTime() - startNanos) / 1_000_000_000.0f);
     }
 
     @Override protected void onPause() {
