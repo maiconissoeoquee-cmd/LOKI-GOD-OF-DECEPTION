@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <vector>
 #include <cstdint>
+#define CGLTF_IMPLEMENTATION
 #include "third_party/cgltf.h"
 #define STB_IMAGE_IMPLEMENTATION
 #include "third_party/stb_image.h"
