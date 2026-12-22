@@ -33,7 +33,7 @@ float velocityX = 0.0f, velocityZ = 0.0f, velocityY = 0.0f;
 float moveX = 0.0f, moveY = 0.0f;
 std::atomic<float> requestedMoveX{0.0f}, requestedMoveY{0.0f};
 std::atomic<bool> requestedRunning{false}, requestedCrouching{false}, requestedClimbing{false};
-std::atomic<int> requestedAttacks{0}, requestedJumps{0};
+std::atomic<int> requestedAttacks{0}, requestedJumps{0}, requestedEquipToggles{0};
 std::mutex lookInputMutex;
 float pendingLookX = 0.0f, pendingLookY = 0.0f;
 float cameraYaw = 0.0f, cameraPitch = 0.28f, playerYaw = 0.0f;
@@ -42,6 +42,8 @@ float attackTimer = 0.0f, lastAttackTime = -10.0f;
 int comboStage = 0;
 bool running = false, crouching = false, climbHeld = false, climbing = false;
 bool grounded = true;
+bool daggerEquipped = false;
+bool daggerBufferAtHand = false;
 
 const char* vertexShaderSource = R"(#version 300 es
 layout(location=0) in vec3 aPosition;
@@ -319,6 +321,9 @@ void updateGame(float dt) {
     running = requestedRunning.load(std::memory_order_relaxed);
     crouching = requestedCrouching.load(std::memory_order_relaxed);
     climbHeld = requestedClimbing.load(std::memory_order_relaxed);
+    const int equipToggles = requestedEquipToggles.exchange(0, std::memory_order_relaxed);
+    for (int i = 0; i < equipToggles; ++i) daggerEquipped = !daggerEquipped;
+
     const int attacks = requestedAttacks.exchange(0, std::memory_order_relaxed);
     for (int i = 0; i < attacks; ++i) {
         comboStage = (elapsedTime - lastAttackTime < 0.72f) ? (comboStage % 3) + 1 : 1;
@@ -620,6 +625,64 @@ void initializeRenderer() {
     glFrontFace(GL_CCW);
 }
 
+
+void updateDaggerForEquipment() {
+    if (daggerVertexCount <= 0 || daggerVbo == 0) return;
+    if (!daggerEquipped && !daggerBufferAtHand) return;
+
+    if (!daggerEquipped) {
+        glBindBuffer(GL_ARRAY_BUFFER, daggerVbo);
+        glBufferData(GL_ARRAY_BUFFER,
+            static_cast<GLsizeiptr>(daggerMesh.size() * sizeof(Vertex)),
+            daggerMesh.data(), GL_DYNAMIC_DRAW);
+        daggerBufferAtHand = false;
+        return;
+    }
+
+    const float cy = std::cos(playerYaw), sy = std::sin(playerYaw);
+    const float swing = attackTimer > 0.0f
+        ? 0.65f * std::sin((0.34f - attackTimer) * 9.0f) : 0.0f;
+    const float cs = std::cos(swing), ss = std::sin(swing);
+    const float rightX = std::cos(playerYaw), rightZ = std::sin(playerYaw);
+    const float forwardX = std::sin(playerYaw), forwardZ = -std::cos(playerYaw);
+    const float handX = playerX + rightX * 0.42f + forwardX * 0.10f;
+    const float handY = playerY + groundAt(playerX, playerZ) + (crouching ? 0.63f : 0.93f);
+    const float handZ = playerZ + rightZ * 0.42f + forwardZ * 0.10f;
+    const float scale = 0.62f;
+
+    std::vector<Vertex> equipped;
+    equipped.reserve(daggerMesh.size());
+    for (const Vertex& source : daggerMesh) {
+        const float lx = source.p[0] * scale;
+        const float ly = (source.p[1] - 1.48f) * scale;
+        const float lz = -(source.p[2] + 4.8f) * scale;
+
+        const float rotatedY = ly * cs - lz * ss;
+        const float rotatedZ = ly * ss + lz * cs;
+        const float worldX = handX + lx * cy + rotatedZ * sy;
+        const float worldY = handY + rotatedY;
+        const float worldZ = handZ + lx * sy - rotatedZ * cy;
+
+        float normalX = source.n[0];
+        float normalY = source.n[1] * cs - source.n[2] * ss;
+        float normalZ = source.n[1] * ss + source.n[2] * cs;
+        const float worldNormalX = normalX * cy + normalZ * sy;
+        const float worldNormalY = normalY;
+        const float worldNormalZ = normalX * sy - normalZ * cy;
+
+        Vertex v = source;
+        v.p[0] = worldX; v.p[1] = worldY; v.p[2] = worldZ;
+        v.n[0] = worldNormalX; v.n[1] = worldNormalY; v.n[2] = worldNormalZ;
+        equipped.push_back(v);
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, daggerVbo);
+    glBufferData(GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(equipped.size() * sizeof(Vertex)),
+        equipped.data(), GL_DYNAMIC_DRAW);
+    daggerBufferAtHand = true;
+}
+
 void renderFrame(float time) {
     if (previousTime < 0.0f) previousTime = time;
     float dt = time - previousTime;
@@ -654,6 +717,8 @@ void renderFrame(float time) {
     perspective(projection, 0.92f, aspectRatio, 0.08f, 85.0f);
     lookAt(view, eye, center, up);
     multiply(viewProjection, projection, view);
+
+    updateDaggerForEquipment();
 
     glUseProgram(program);
     glUniformMatrix4fv(uMvp, 1, GL_FALSE, viewProjection);
@@ -718,6 +783,7 @@ Java_com_nexus_loki_GameActivity_nativeAction(JNIEnv*, jclass, jint action, jint
         case 3: requestedRunning.store(down, std::memory_order_relaxed); break;
         case 4: requestedCrouching.store(down, std::memory_order_relaxed); break;
         case 5: requestedClimbing.store(down, std::memory_order_relaxed); break;
+        case 6: if (down) requestedEquipToggles.fetch_add(1, std::memory_order_relaxed); break;
         default: break;
     }
 }
