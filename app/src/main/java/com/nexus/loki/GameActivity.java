@@ -46,9 +46,13 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
     private static native void nativeMove(float x, float y);
     private static native void nativeAction(int action, int pressed);
 
+    private static native void nativeNewSession();
+    private static native int nativeHud(int i);
+
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
+        nativeNewSession();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getDecorView().setSystemUiVisibility(
             View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -251,7 +255,7 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
         private float joystickX, joystickY;
         private float lastCameraX, lastCameraY;
         private float centerX, centerY, radius;
-        private float attackX, attackY, jumpX, jumpY, runX, runY, crouchX, crouchY, climbX, climbY, bagX, bagY;
+        private float attackX, attackY, jumpX, jumpY, dodgeX, dodgeY, magicX, magicY, runX, runY, crouchX, crouchY, climbX, climbY, bagX, bagY;
         private float buttonRadius;
         private final float density;
 
@@ -274,6 +278,8 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
             crouchX = getWidth() - d(70); crouchY = getHeight() - d(55);
             climbX = getWidth() - d(146); climbY = getHeight() - d(164);
             bagX = getWidth() - d(46); bagY = d(48);
+            dodgeX = getWidth() - d(218); dodgeY = getHeight() - d(132);
+            magicX = getWidth() - d(72); magicY = getHeight() - d(215);
             buttonRadius = d(27);
         }
 
@@ -290,6 +296,14 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
             drawButton(c, runX, runY, "CORRER", 0xAA58606A);
             drawButton(c, crouchX, crouchY, "AGACH.", 0xAA58606A);
             drawButton(c, climbX, climbY, "ESCALAR", 0xAA506B88);
+            drawButton(c, dodgeX, dodgeY, "ESQUIVA", 0xAA6A5A30);
+            drawButton(c, magicX, magicY, "MAGIA", 0xAA2E7D4F);
+            paint.setColor(0xFFB03A36); c.drawRect(d(20), d(20), d(20) + d(2) * nativeHud(0), d(32), paint);
+            paint.setColor(0xFF3FBF77); c.drawRect(d(20), d(38), d(20) + d(2) * nativeHud(1), d(46), paint);
+            paint.setColor(Color.WHITE); paint.setTextAlign(Paint.Align.LEFT); paint.setTextSize(d(13));
+            int w = nativeHud(2), left = nativeHud(3);
+            c.drawText(left == 0 && w >= 4 ? "VITÓRIA!" : (w == 4 ? "CHEFE" : "ONDA " + w + "/3  •  inimigos: " + left), d(20), d(66), paint);
+            postInvalidateDelayed(100);
             paint.setColor(0xCC203B30);
             c.drawCircle(bagX, bagY, d(22), paint);
             paint.setColor(Color.WHITE);
@@ -321,6 +335,8 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
             if (inside(x, y, runX, runY, buttonRadius + d(7))) return ACT_RUN;
             if (inside(x, y, crouchX, crouchY, buttonRadius + d(7))) return ACT_CROUCH;
             if (inside(x, y, climbX, climbY, buttonRadius + d(7))) return ACT_CLIMB;
+            if (inside(x, y, dodgeX, dodgeY, buttonRadius + d(7))) return 7;
+            if (inside(x, y, magicX, magicY, buttonRadius + d(7))) return 8;
             return 0;
         }
 
@@ -378,7 +394,7 @@ public final class GameActivity extends Activity implements GLSurfaceView.Render
                 }
                 int button = buttonAt(x, y);
                 if (button != 0) {
-                    if (button == ACT_ATTACK || button == ACT_JUMP) {
+                    if (button == ACT_ATTACK || button == ACT_JUMP || button >= 7) {
                         nativeAction(button, 1);
                     } else {
                         heldButtons.put(id, button);
